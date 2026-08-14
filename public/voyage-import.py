@@ -1635,6 +1635,13 @@ class Ui:
 class QtUi(Ui):
     def __init__(self, app_state: "AppState"):
         super().__init__()
+        # Run the UI on X11, not Wayland. PoE is an Xwayland client, so a
+        # native-Wayland overlay can never stack above it - and Wayland also
+        # refuses to map a parentless popup at all, which is what an
+        # always-on-top status window looks like to it. Same display server as
+        # the game is both the only thing that stacks and the only thing that
+        # maps. Must be set before the QApplication exists.
+        os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
         toolkit = _load_qt()
         if toolkit is None:
             raise MissingDependency("Qt is not installed.")
@@ -1666,10 +1673,14 @@ class QtUi(Ui):
     def _build_toast(self):
         widgets, gui, core = self.widgets, self.gui, self.core
         label = widgets.QLabel()
+        # Tool, not ToolTip: a ToolTip is a popup, and a parentless popup is
+        # unmappable on Wayland and unmanaged on X. Tool is a real toplevel the
+        # window manager will honour WindowStaysOnTopHint for.
         label.setWindowFlags(
-            core.Qt.WindowType.FramelessWindowHint
+            core.Qt.WindowType.Tool
+            | core.Qt.WindowType.FramelessWindowHint
             | core.Qt.WindowType.WindowStaysOnTopHint
-            | core.Qt.WindowType.ToolTip
+            | core.Qt.WindowType.WindowDoesNotAcceptFocus
         )
         label.setStyleSheet(
             "background:#16130e; color:#e7d7ab; border:1px solid #c9a227;"

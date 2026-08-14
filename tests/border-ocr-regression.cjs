@@ -419,6 +419,13 @@ assert.match(linuxImporter, /The mouse was moved during the sweep/)
 // error: the payload still has to reach the clipboard with an explanation.
 assert.match(linuxImporter, /press Ctrl\+V yourself/)
 
+// The UI has to live on the same display server as the game: a native-Wayland
+// overlay cannot stack above a fullscreen Xwayland client, and Wayland refuses
+// to map a parentless popup at all (which is what ToolTip made the status
+// overlay - it logged "Failed to create popup" and never appeared).
+assert.match(linuxImporter, /QT_QPA_PLATFORM", "xcb"/)
+assert.doesNotMatch(linuxImporter, /WindowType\.ToolTip/)
+
 // Missing packages must name the fix per distro instead of a stack trace,
 // and a wrong-language engine must be caught before it scans blind.
 for (const dependency of [/python-pillow/, /python-xlib/, /xdotool/, /tesseract-data-eng/]) {
