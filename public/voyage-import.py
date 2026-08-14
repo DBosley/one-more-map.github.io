@@ -97,6 +97,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import math
 import os
 import platform
 import re
@@ -116,7 +117,10 @@ BROWSER_WIN_TITLE = "Allflame Voyage Solver"  # the solver's browser tab title
 GRID_COLS = 6    # columns in the Chart panel
 GRID_ROWS = 10   # rows to sweep (overshooting is fine - empty cells skip)
 
-ACTIVATE_DELAY = 0.06    # s after focusing a window (paid only ~twice total now)
+# Proton needs noticeably longer than native Windows to start acting on input
+# after it regains focus - at the AutoHotkey build's 60ms the held-Alt border
+# reveal produced a completely bare board. Paid about twice per sweep.
+ACTIVATE_DELAY = 0.35    # s after focusing a window
 HOVER_DELAY = 0.028      # s for PoE to register the cursor before Ctrl+C
 BORDER_HOVER_DELAY = 0.25  # s for a border tooltip to appear before OCR capture
 BORDER_OCR_ATTEMPTS = 2  # retry once when both filtered and unfiltered OCR are empty
@@ -126,6 +130,7 @@ CLIP_SETTLE = 0.05       # s for the throwaway token to land before Ctrl+C
 CLIP_TIMEOUT = 0.30      # s to wait for Ctrl+C (only empty cells wait the full time)
 COPY_ATTEMPTS = 3        # Proton publishes the clipboard on ~every other try
 PAGE_FLIP_DELAY = 0.15   # s for the chart panel to redraw after clicking a page tab
+POINTER_SETTLE = 0.15    # s for the game to notice the cursor before Alt is held
 ALT_REVEAL_DELAY = 0.35  # s for held-Alt to reveal every border tooltip at once
 OCR_TIMEOUT = 90         # s before a stuck Tesseract scan is stopped
 # If it ever MISSES a chart, raise HOVER_DELAY ~10ms at a time (the cursor
@@ -929,6 +934,19 @@ def parse_border_blocks(blob: str) -> dict[int, str]:
     return {int(match.group(1)): match.group(2) for match in BORDER_BLOCK_RE.finditer(blob)}
 
 
+def plausible_block(text: str) -> bool:
+    """
+    A border modifier is always a multi-word sentence, so anything shorter is
+    OCR noise picked off the board art. Junk is not harmless here: the matcher
+    pairs every point with some block, so one stray glyph claims a slot and
+    pushes that slot's real tooltip onto its neighbour - a swapped corner pair
+    rather than an obviously empty one (reported: a lone "#" took TOP-left and
+    displaced it to LEFT-top).
+    """
+    words = [word for word in re.split(r"\s+", text) if len(word) > 1]
+    return len(text.strip()) >= 12 and len(words) >= 3
+
+
 def cluster_lines(lines: list[dict]) -> list[dict]:
     """Cluster vertically-adjacent, horizontally-overlapping OCR lines into tooltips."""
     blocks: list[dict] = []
@@ -947,6 +965,23 @@ def cluster_lines(lines: list[dict]) -> list[dict]:
         if not joined:
             blocks.append(dict(line))
     return blocks
+
+
+def _border_spacing(points) -> float:
+    """Median distance from each border point to its nearest neighbour."""
+    nearest = []
+    for i, point in enumerate(points):
+        others = [
+            math.hypot(other[0] - point[0], other[1] - point[1])
+            for j, other in enumerate(points)
+            if j != i
+        ]
+        if others:
+            nearest.append(min(others))
+    if not nearest:
+        return 0.0
+    nearest.sort()
+    return nearest[len(nearest) // 2]
 
 
 def resolve_border_assignment(points, blocks: list[dict]) -> list[int | None]:
@@ -1165,7 +1200,14 @@ class Importer:
         setup is a slightly slower scan, never silently wrong borders.
         """
         if self.calibration.alt_scan:
+            # An overview that reveals almost nothing means the game did not
+            # act on the held Alt, not that the borders are unreadable. One
+            # more try costs ~2s; the per-border fallback costs ~15.
             blocks = self.scan_borders_alt()
+            if sum(1 for text in blocks.values() if "OCR ERROR" not in text) < 8:
+                log("alt scan | too few tooltips revealed - one more try")
+                self.sleep(0.5)
+                blocks = self.scan_borders_alt()
             if blocks:
                 suspects = [
                     index + 1
@@ -1209,8 +1251,12 @@ class Importer:
         win_x, win_y, win_w, win_h = self.screen.window_rect(window)
         points = [(px - win_x, py - win_y) for px, py in self.calibration.border_points()]
         self.ui.status("Reading all 12 borders in one Alt scan...")
-        # park the cursor mid-board so no single tooltip is hover-highlighted
+        # Park the cursor mid-board so no single tooltip is hover-highlighted,
+        # and let it land before pressing Alt - the game needs the pointer
+        # settled over the board or the hold reveals nothing at all, which is
+        # a silent 13-second detour into the per-border fallback.
         self.screen.warp(win_x + win_w // 2, win_y + win_h // 2)
+        self.sleep(POINTER_SETTLE)
         started = time.monotonic()
         self.screen.key_down("alt")
         try:
@@ -1238,15 +1284,34 @@ class Importer:
         if not lines:
             log(f"alt scan | no text after {time.monotonic() - started:.1f}s")
             return {}
-        blocks = cluster_lines(lines)
+        clustered = cluster_lines(lines)
+        blocks = [block for block in clustered if plausible_block(block["text"])]
+        dropped = len(clustered) - len(blocks)
         assigned = resolve_border_assignment(points, blocks)
+        # Tooltips render well outward from their own segment: measured against
+        # a correct 12/12 scan, the gap between a segment and its own tooltip
+        # ran from 0.5x to 2.3x the spacing between segments. So only flag the
+        # gross mismatches - a block picked up from the far side of the board
+        # sits many multiples out - and let the hover pass settle those rather
+        # than reporting a confident wrong modifier.
+        limit = 3.5 * _border_spacing(points)
         result: dict[int, str] = {}
         for index, block_index in enumerate(assigned):
             if block_index is None:
                 result[index] = "OCR ERROR: no tooltip found near this border."
+                continue
+            block = blocks[block_index]
+            centre = ((block["x"] + block["r"]) / 2, (block["y"] + block["b"]) / 2)
+            distance = math.hypot(centre[0] - points[index][0], centre[1] - points[index][1])
+            if distance > limit:
+                result[index] = "OCR ERROR: nearest tooltip is too far from this border."
             else:
-                result[index] = blocks[block_index]["text"]
-        log(f"alt scan | {len(blocks)} tooltip blocks in {time.monotonic() - started:.1f}s")
+                result[index] = block["text"]
+        log(
+            f"alt scan | {len(blocks)} tooltip blocks"
+            + (f" ({dropped} noise dropped)" if dropped else "")
+            + f" in {time.monotonic() - started:.1f}s"
+        )
         return result
 
     def scan_borders_hover(self, only: list[int] | None = None) -> str:
@@ -2255,6 +2320,25 @@ def self_test() -> int:
     blocks = cluster_lines(lines)
     check("two tooltips", len(blocks) == 2)
     check("stacked lines joined", blocks[0]["text"] == "Rare\nMonsters")
+
+    print("noise blocks are rejected before assignment")
+    check("a lone glyph is not a tooltip", not plausible_block("#"))
+    check("two short words are not a tooltip", not plausible_block("L:83 L:83"))
+    check("a real modifier survives", plausible_block(
+        "32% increased Pack Size in adjacent Areas"))
+    check("a wrapped modifier survives", plausible_block(
+        "Rare Monsters in adjacent Areas drop Dead Man's\nSulphur"))
+    # the reported failure: a stray "#" claimed TOP-left and displaced its real
+    # tooltip onto LEFT-top. Dropping the noise leaves the corner pair correct.
+    corner = [(100.0, 0.0), (0.0, 100.0)]
+    with_noise = [
+        {"text": "#", "x": 95, "y": -5, "r": 105, "b": 5},
+        {"text": "32% increased Pack Size in adjacent Areas", "x": 90, "y": -10, "r": 190, "b": 10},
+    ]
+    kept = [block for block in with_noise if plausible_block(block["text"])]
+    check("noise dropped", len(kept) == 1)
+    check("real tooltip keeps its own corner",
+          resolve_border_assignment(corner, kept)[0] == 0)
 
     print("global border assignment (2-opt beats greedy)")
     # two points whose individually-nearest block is the other's - greedy alone

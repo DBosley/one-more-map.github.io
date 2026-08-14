@@ -401,6 +401,21 @@ assert.match(linuxImporter, /current and current != token/)
 assert.match(linuxImporter, /def scan_borders_alt/)
 assert.match(linuxImporter, /def resolve_border_assignment/)
 assert.match(linuxImporter, /len\(suspects\) <= 4/)
+
+// A stray glyph must not be treated as a tooltip. The matcher pairs every
+// point with some block, so one piece of noise claims a slot and displaces
+// that slot's real tooltip onto its neighbour - reported from a live scan as
+// a lone "#" taking TOP-left and pushing its modifier into LEFT-top.
+assert.match(linuxImporter, /def plausible_block/)
+assert.match(linuxImporter, /plausible_block\(block\["text"\]\)/)
+// ...but the distance guard must stay loose: measured against a correct 12/12
+// scan, a segment sat 0.5x-2.3x the segment spacing from its own tooltip, so
+// a tight limit falsely condemns almost every border.
+assert.match(linuxImporter, /3\.5 \* _border_spacing/)
+// Proton acts on input late after regaining focus; at the AutoHotkey build's
+// 60ms the held-Alt reveal photographed a bare board.
+assert.match(linuxImporter, /ACTIVATE_DELAY = 0\.35/)
+assert.match(linuxImporter, /too few tooltips revealed - one more try/)
 assert.match(linuxImporter, /def scan_borders_hover/)
 assert.match(linuxImporter, /empty_skip_cells and empty_streak >= empty_skip_cells/)
 assert.match(linuxImporter, /page1_tab/)
