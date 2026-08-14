@@ -1,8 +1,10 @@
 node_modules/
 dist/
+__pycache__/
 
 # personal local tooling (not part of the site)
 *.ahk
 voyage-import*.ini
-# ...but the downloadable copy served by the site IS tracked
+voyage-import*.log
+# ...but the downloadable copies served by the site ARE tracked
 !public/voyage-import.ahk

@@ -353,4 +353,71 @@ assert.ok(
   'embedded PowerShell must not contain backticks (AutoHotkey strips them when writing the helper)',
 )
 
+// ---------------------------------------------------------------------------
+// Linux importer (public/voyage-import.py)
+// ---------------------------------------------------------------------------
+
+// Verbatim Tesseract output captured off a live Linux/Proton client
+// (KDE Wayland, 3440x1440, 2026-08-14). Tesseract wraps a tooltip at its
+// rendered line breaks, so the payload arrives split across lines - the
+// matcher's line-joining is what has to put it back together.
+const linuxAltScan = parseBorderOcrPayload(
+  '=== VOYAGE BORDER 4 ===\n' +
+    'Adjacent Areas have 60% increased explicit modifier\nmagnitudes\n' +
+    '=== END VOYAGE BORDER ===',
+)
+assert.equal(linuxAltScan.matches[0]?.id, 'b-mag-2')
+assert.equal(linuxAltScan.matches[0]?.exact, true)
+
+const linuxImporter = fs
+  .readFileSync(require.resolve('../public/voyage-import.py'), 'utf8')
+  .replace(/\r\n?/g, '\n')
+
+// It must emit the same payload contract the solver parses, keep the same
+// ini so a dual-boot player carries one calibration between platforms, and
+// support the Korean client the same way.
+assert.match(linuxImporter, /=== VOYAGE BORDER \{index\} ===/)
+assert.match(linuxImporter, /voyage-import\.ini/)
+assert.match(linuxImporter, /아이템 종류: 해도/)
+
+// Two Xwayland traps cost real debugging time and must not regress:
+// the root window is not a capturable drawable there, and python-xlib's
+// XTEST requests never reach the game while xdotool's do.
+assert.match(linuxImporter, /window\.get_image\(0, 0,/)
+assert.doesNotMatch(linuxImporter, /self\.root\.get_image\(/)
+assert.match(linuxImporter, /def _xdo\(/)
+assert.match(linuxImporter, /"mousemove", "--sync"/)
+
+// Feature parity with the AutoHotkey build: the Alt one-scan path with the
+// global 2-opt assignment, per-border hover fallback for suspect segments,
+// the blank-row skip, the two page tabs, and never leaving Alt held.
+assert.match(linuxImporter, /def scan_borders_alt/)
+assert.match(linuxImporter, /def resolve_border_assignment/)
+assert.match(linuxImporter, /len\(suspects\) <= 4/)
+assert.match(linuxImporter, /def scan_borders_hover/)
+assert.match(linuxImporter, /empty_skip_cells and empty_streak >= empty_skip_cells/)
+assert.match(linuxImporter, /page1_tab/)
+assert.match(linuxImporter, /key_up\("alt"\)/)
+assert.match(linuxImporter, /def release_modifiers/)
+
+// Same calibration guards as the AHK build, plus the one it cannot do:
+// a hand on the mouse beats the pointer warp, so the sweep verifies the
+// cursor actually landed rather than silently importing half a library.
+assert.match(linuxImporter, /Every grid cell copied the SAME chart/)
+assert.match(linuxImporter, /Nothing was ever copied/)
+assert.match(linuxImporter, /def pointer_settled/)
+assert.match(linuxImporter, /The mouse was moved during the sweep/)
+
+// A native-Wayland browser is invisible to X, which is normal rather than an
+// error: the payload still has to reach the clipboard with an explanation.
+assert.match(linuxImporter, /press Ctrl\+V yourself/)
+
+// Missing packages must name the fix per distro instead of a stack trace,
+// and a wrong-language engine must be caught before it scans blind.
+for (const dependency of [/python-pillow/, /python-xlib/, /xdotool/, /tesseract-data-eng/]) {
+  assert.match(linuxImporter, dependency)
+}
+assert.match(linuxImporter, /Tesseract has no .+ language data/)
+
 console.log('Border OCR regression: 64/64 current tooltips and 12/12 aliases matched')
+console.log('Linux importer: payload contract, Xwayland guards and parity checks passed')

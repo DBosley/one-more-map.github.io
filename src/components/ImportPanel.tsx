@@ -147,7 +147,7 @@ export function ImportPanel({ onImport, state, onLoadState }: Props) {
       <textarea
         rows={5}
         placeholder={
-          'Copy a chart in game (Ctrl+C), then press Ctrl+V anywhere on this page to import it. The Windows bulk importer also fills all 12 border modifiers with local OCR.'
+          'Copy a chart in game (Ctrl+C), then press Ctrl+V anywhere on this page to import it. The bulk importers (Windows and Linux) also fill all 12 border modifiers with local OCR.'
         }
         value={text}
         onChange={(e) => setText(e.target.value)}
@@ -211,7 +211,7 @@ export function ImportPanel({ onImport, state, onLoadState }: Props) {
       </details>
 
       <details className="ahk-help">
-        <summary>🖱️ Bulk-import charts + board borders from PoE (Windows OCR)</summary>
+        <summary>🖱️ Bulk-import charts + board borders from PoE (Windows, AutoHotkey)</summary>
         <p className="muted">
           A self-contained AutoHotkey script copies every chart, reads all 12 board-border
           tooltips with Windows OCR, and pastes everything here in one go. OCR stays on your PC;
@@ -257,6 +257,74 @@ export function ImportPanel({ onImport, state, onLoadState }: Props) {
         <p className="muted small">
           If PoE runs as administrator, run the script as administrator too, or its keypresses
           won't reach the game. Don't touch the mouse or keyboard while it's running.
+        </p>
+        <p className="muted small">
+          Problems or ideas?{' '}
+          <a
+            href="https://github.com/one-more-map/one-more-map.github.io/issues"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open a GitHub issue
+          </a>{' '}
+          - actively monitored, and pull requests are welcome.
+        </p>
+      </details>
+
+      <details className="ahk-help">
+        <summary>🐧 Bulk-import on Linux (Proton/Wine, X11 or Wayland)</summary>
+        <p className="muted">
+          The same three-phase importer as a single Python script: it copies every chart, reads
+          all 12 board-border tooltips with local Tesseract OCR, and pastes everything here.
+          PoE runs under Proton as an X11 client, so this works on an X11 session and on a
+          Wayland desktop alike. OCR stays on your PC; no screenshots are uploaded.
+        </p>
+        <a className="ahk-dl" href={`${import.meta.env.BASE_URL}voyage-import.py`} download>
+          ⬇ Download voyage-import.py
+        </a>
+        <ol className="ahk-steps">
+          <li>
+            Install the dependencies:
+            <br />
+            <code className="small">
+              Arch: sudo pacman -S python-pillow python-xlib xdotool tesseract tesseract-data-eng
+            </code>
+            <br />
+            <code className="small">
+              Debian: sudo apt install python3-pil python3-xlib xdotool tesseract-ocr
+              tesseract-ocr-eng
+            </code>
+            <br />
+            Add <code>python-pyqt6</code> for the tray icon, setup wizard and keybind editor -
+            without Qt the script still runs, just from a terminal.
+          </li>
+          <li>
+            In PoE (Windowed or Windowed Fullscreen), open the Voyage board so your chart panel
+            is fully visible and not scrolled.
+          </li>
+          <li>
+            Keep this tab open - the script finds it by its title. If your browser is a
+            native-Wayland app it can't be found on X, which is fine: the script says so and
+            leaves the whole payload on your clipboard for you to paste with Ctrl+V.
+          </li>
+          <li>
+            Run <code>chmod +x voyage-import.py &amp;&amp; ./voyage-import.py</code> - the{' '}
+            <strong>setup wizard</strong> opens on first run and walks you through calibrating the
+            chart grid, the two page tabs and all 12 border positions. Hover what it asks for and
+            press <kbd>F7</kbd>. (Rerun any time: tray icon → <em>Setup wizard…</em>, or{' '}
+            <code>--wizard</code>.)
+          </li>
+          <li>
+            Daily use: <kbd>F9</kbd> copies the charts, scans the 12 borders with OCR, and imports
+            both · <kbd>Shift+F9</kbd> imports just the borders · <kbd>F10</kbd> aborts. Rebindable
+            from the tray, or the <code>[keys]</code> section of <code>voyage-import.ini</code> -
+            which is the same file the Windows script uses, so a dual-boot setup calibrates once.
+          </li>
+        </ol>
+        <p className="muted small">
+          Don't touch the mouse while it's sweeping - it checks whether the cursor actually landed
+          on each cell and will tell you if something moved it. Trouble? Run{' '}
+          <code>--diagnostics</code> for a zip to attach to an issue.
         </p>
         <p className="muted small">
           Problems or ideas?{' '}

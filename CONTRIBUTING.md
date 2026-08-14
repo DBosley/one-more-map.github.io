@@ -26,6 +26,28 @@ npm run build    # tsc --noEmit + production build (must pass before a PR)
   extend that detection).
 - `src/logic/scoring.ts`, `src/logic/solver.ts` - solver internals; a parsing/
   localization PR should not need to touch these.
+- `public/voyage-import.ahk` (Windows) and `public/voyage-import.py` (Linux) -
+  the bulk importers. They are independent programs that meet only at the
+  clipboard: both emit chart item text plus `=== VOYAGE BORDER n ===` blocks
+  for `parseBorderOcrPayload`, and both read the same `voyage-import.ini`, so a
+  dual-boot player calibrates once. Changing the payload format means changing
+  both. `tests/border-ocr-regression.cjs` asserts the invariants of each.
+
+## Linux importer notes
+
+PoE runs under Proton as an X11 client, so the Linux script drives it over
+X11/Xwayland regardless of whether the desktop session is X11 or Wayland. Two
+Xwayland behaviours are load-bearing and were expensive to find, so please do
+not "simplify" them away:
+
+- Screenshots must come from the game's own drawable. `GetImage` on the root
+  window fails with `BadMatch` under Xwayland, even at (0, 0).
+- Keystrokes must go through `xdotool`. python-xlib's XTEST requests do not
+  reach the game, with the same window focused in the same instant.
+
+Run its offline checks with `python3 public/voyage-import.py --self-test`; they
+cover the geometry, the lavender text mask and the border assignment without
+needing PoE, an X display or a screenshot.
 
 ## Localization notes
 
