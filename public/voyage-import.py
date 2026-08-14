@@ -1399,6 +1399,7 @@ class Importer:
 
         self.running = True
         blob, border_blob = "", ""
+        pasted = False
         stats = {"copied": 0, "skipped": 0, "non_chart": 0, "identical": True}
         try:
             self.screen.activate(poe)
@@ -1412,7 +1413,7 @@ class Importer:
                 f"| nonChart {stats['non_chart']} | mouse-disturbed {self.disturbed}")
             save_diag_text("charts", blob)
 
-            warning = self.calibration_warning(blob, stats)
+            warning = self.calibration_warning(stats)
             if warning:
                 blob = ""
                 log(f"sweep warning | {warning}")
@@ -1422,11 +1423,18 @@ class Importer:
                     "Reading 12 board borders with Tesseract..."
                     "\nThis can take 15-30 seconds on a 4K screen."
                 )
-                border_blob = self.scan_borders()
+                # Phase 1 has already cost the player a minute of sweeping, so
+                # a border scan that dies - missing language data being the
+                # likely one - must not take the charts down with it.
+                try:
+                    border_blob = self.scan_borders()
+                except (OcrError, MissingDependency) as exc:
+                    log(f"border scan failed | {exc}")
+                    self.ui.alert(f"The charts were copied, but the border scan failed:\n\n{exc}")
 
             if blob or border_blob:
                 payload = "\n".join(part for part in (blob, border_blob) if part)
-                self.deliver(payload, stats["copied"])
+                pasted = self.deliver(payload, stats["copied"])
         except Aborted:
             return
         finally:
@@ -1438,9 +1446,9 @@ class Importer:
             f"sweep done | sent {stats['copied']} charts | borders "
             + ("sent" if border_blob else ("FAILED" if self.calibration.board_calibrated else "skipped"))
         )
-        self.report(stats, border_blob, warning)
+        self.report(stats, border_blob, warning, pasted)
 
-    def calibration_warning(self, blob: str, stats: dict) -> str:
+    def calibration_warning(self, stats: dict) -> str:
         """
         Calibration sanity guards: distinct physical Charts always differ in
         their rolled values, and a sweep that copies NOTHING almost always means
@@ -1477,14 +1485,23 @@ class Importer:
             )
         return ""
 
-    def report(self, stats: dict, border_blob: str, warning: str) -> None:
+    def report(self, stats: dict, border_blob: str, warning: str, pasted: bool) -> None:
         if warning:
             self.ui.flash(
-                warning + (" (The 12 border scans WERE sent.)" if border_blob else ""), 10000
+                warning + (" (The border scans WERE sent.)" if border_blob else ""), 10000
             )
             return
+        # deliver() already explained any paste failure; this runs after it and
+        # would bury that explanation under a cheerful "Done", leaving the
+        # player believing an import happened when the payload is still only on
+        # their clipboard. So when nothing was pasted, deliver's message stands.
+        if not pasted and (stats["copied"] or border_blob):
+            return
         if self.calibration.board_calibrated:
-            border_note = " + 12 border OCR scans" if border_blob else " (border OCR failed)"
+            read = sum(
+                1 for text in parse_border_blocks(border_blob).values() if "OCR ERROR" not in text
+            )
+            border_note = f" + {read} border OCR scans" if read else " (border OCR failed)"
         else:
             border_note = " (borders skipped: run the Setup wizard)"
         page_note = (
@@ -1508,6 +1525,7 @@ class Importer:
             return
         self.running = True
         border_blob = ""
+        pasted = False
         try:
             self.screen.activate(poe)
             if not self.screen.wait_active(poe, 2.0):
@@ -1517,18 +1535,23 @@ class Importer:
             self.ui.status("Reading 12 board borders with Tesseract...")
             border_blob = self.scan_borders()
             if border_blob:
-                self.deliver(border_blob, 0)
+                pasted = self.deliver(border_blob, 0)
+        except (OcrError, MissingDependency) as exc:
+            log(f"border scan failed | {exc}")
+            self.ui.alert(f"The border scan failed:\n\n{exc}")
+            return
         except Aborted:
             return
         finally:
             self.running = False
             self.screen.release_modifiers()
             self.ui.status("")
-        log("borders-only done | " + ("sent" if border_blob else "FAILED"))
-        self.ui.flash(
-            "Border scan sent." if border_blob else "Border OCR failed - see voyage-import.log.",
-            5000,
-        )
+        read = sum(1 for text in parse_border_blocks(border_blob).values() if "OCR ERROR" not in text)
+        log(f"borders-only done | {read}/12 read | {'pasted' if pasted else 'left on clipboard'}")
+        if not border_blob:
+            self.ui.flash("Border OCR failed - see voyage-import.log.", 5000)
+        elif pasted:
+            self.ui.flash(f"Sent {read} of 12 board borders.", 5000)
 
     def preview_borders(self) -> None:
         """Visit all 12 border points slowly - no OCR, no clipboard, just a dry run."""
@@ -2358,8 +2381,8 @@ def self_test() -> int:
     for section, key, value in (
         ("grid", "TLx", 100), ("grid", "TLy", 200),
         ("grid", "BRx", 600), ("grid", "BRy", 700),
-        ("board", "TopLeftX", 0), ("board", "TopY", 0),
-        ("board", "BottomRightX", 300), ("board", "BottomY", 300),
+        ("board", "TopLeftX", 30), ("board", "TopY", 30),
+        ("board", "BottomRightX", 330), ("board", "BottomY", 330),
     ):
         settings.set(section, key, value)
     calibration = Calibration(settings)
@@ -2368,8 +2391,79 @@ def self_test() -> int:
     check("bottom-right cell", calibration.cell_pos(GRID_ROWS - 1, GRID_COLS - 1) == (600, 700))
     points = calibration.border_points()
     check("12 border points", len(points) == 12)
-    check("top-middle centred", points[1] == (150, 0))
-    check("right-middle on the edge", points[4] == (300, 150))
+    check("top-middle centred", points[1] == (180, 30))
+    check("right-middle on the edge", points[4] == (330, 180))
+
+    print("a failed sweep must not lie about what happened")
+
+    class _StubScreen:
+        def find_window(self, title):
+            return object()
+
+        def activate(self, window):
+            pass
+
+        def wait_active(self, window, timeout=2.0):
+            return True
+
+        def release_modifiers(self):
+            pass
+
+    class _RecordingUi(Ui):
+        def __init__(self):
+            super().__init__()
+            self.messages: list[str] = []
+
+        def flash(self, text: str, ms: int = 1400) -> None:
+            self.messages.append(text)
+
+        def alert(self, text: str) -> None:
+            self.messages.append(text)
+
+        def status(self, text: str) -> None:
+            pass
+
+    def _sweep(scan, deliver):
+        ui = _RecordingUi()
+        importer = Importer(_StubScreen(), calibration, ui)  # type: ignore[arg-type]
+        importer.sleep = lambda seconds: None  # type: ignore[assignment]
+        importer.pump = lambda: None  # type: ignore[assignment]
+        importer.copy_charts = lambda: (  # type: ignore[assignment]
+            "Item Class: Chart",
+            {"copied": 98, "skipped": 0, "non_chart": 0, "identical": False},
+        )
+        importer.scan_borders = scan  # type: ignore[assignment]
+        sent: list[int] = []
+        importer.deliver = lambda payload, copied: (  # type: ignore[assignment]
+            sent.append(len(payload)) or deliver
+        )
+        importer.run_sweep()
+        return sent, ui.messages
+
+    def _boom():
+        raise MissingDependency("Tesseract has no 'eng' language data.")
+
+    # a border scan that dies must not discard a minute of chart copying
+    sent, messages = _sweep(_boom, True)
+    check("charts survive a failed border scan", bool(sent))
+    check("the failure is explained", any("border scan failed" in m for m in messages))
+
+    # deliver() explains a paste failure; a later "Done" would bury it and
+    # leave the player believing an import happened
+    _, messages = _sweep(lambda: add_block(0, "32% increased Pack Size in adjacent Areas"), False)
+    check("no cheerful Done over a failed paste", not any("Done." in m for m in messages))
+
+    twelve = "".join(add_block(i, "32% increased Pack Size in adjacent Areas") for i in range(12))
+    _, messages = _sweep(lambda: twelve, True)
+    check("a good sweep reports success", any("Done." in m for m in messages))
+    check("border count is counted, not assumed",
+          any("12 border OCR scans" in m for m in messages))
+
+    one_good = add_block(0, "32% increased Pack Size in adjacent Areas") + add_block(
+        1, "OCR ERROR: no tooltip found near this border.")
+    _, messages = _sweep(lambda: one_good, True)
+    check("errored borders are not counted as read",
+          any("1 border OCR scans" in m for m in messages))
 
     print("hotkey label parsing")
     check("AHK shift form", key_label("+F9") == "Shift+F9")

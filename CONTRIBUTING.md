@@ -45,9 +45,11 @@ not "simplify" them away:
 - Keystrokes must go through `xdotool`. python-xlib's XTEST requests do not
   reach the game, with the same window focused in the same instant.
 
-Run its offline checks with `python3 public/voyage-import.py --self-test`; they
-cover the geometry, the lavender text mask and the border assignment without
-needing PoE, an X display or a screenshot.
+Run its offline checks with `npm run test:linux-importer` (a wrapper for
+`python3 public/voyage-import.py --self-test`); they cover the geometry, the
+lavender text mask, the border assignment and the end-of-sweep reporting
+without needing PoE, an X display or a screenshot. They are a separate script
+rather than part of `npm test` so contributors without Python are unaffected.
 
 ## Localization notes
 

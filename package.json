@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run && npm run test:border-ocr",
     "test:border-ocr": "node tests/border-ocr-regression.cjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:linux-importer": "python3 public/voyage-import.py --self-test"
   },
   "dependencies": {
     "react": "^18.3.1",
