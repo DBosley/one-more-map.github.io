@@ -380,13 +380,20 @@ assert.match(linuxImporter, /=== VOYAGE BORDER \{index\} ===/)
 assert.match(linuxImporter, /voyage-import\.ini/)
 assert.match(linuxImporter, /아이템 종류: 해도/)
 
-// Two Xwayland traps cost real debugging time and must not regress:
-// the root window is not a capturable drawable there, and python-xlib's
-// XTEST requests never reach the game while xdotool's do.
+// Three platform traps cost real debugging time and must not regress:
+// the root window is not a capturable drawable under Xwayland, python-xlib's
+// XTEST requests never reach the game while xdotool's do, and Wine publishes
+// its clipboard to X only after noticing it lost the selection - and then on
+// roughly every other Ctrl+C. So each cell parks a throwaway token and
+// retries, and an empty read is NOT evidence of an empty cell.
 assert.match(linuxImporter, /window\.get_image\(0, 0,/)
 assert.doesNotMatch(linuxImporter, /self\.root\.get_image\(/)
 assert.match(linuxImporter, /def _xdo\(/)
 assert.match(linuxImporter, /"mousemove", "--sync"/)
+assert.match(linuxImporter, /COPY_ATTEMPTS = 3/)
+assert.match(linuxImporter, /for _ in range\(COPY_ATTEMPTS\)/)
+assert.match(linuxImporter, /token = f"voyage-import-\{self\._token_seq\}"/)
+assert.match(linuxImporter, /current and current != token/)
 
 // Feature parity with the AutoHotkey build: the Alt one-scan path with the
 // global 2-opt assignment, per-border hover fallback for suspect segments,

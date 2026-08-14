@@ -27,10 +27,14 @@
    PoE (find the window, read its geometry, move the pointer, send keys,
    grab a screenshot) is plain X11 against that Xwayland display, which
    works on an X11 session and a Wayland session alike.
-   Two Xwayland details cost real debugging time, so they are worth
-   knowing: the root window is NOT capturable there (screenshots must
-   come from the game's own drawable), and keystrokes have to be sent
-   with xdotool - python-xlib's XTEST requests never reach the game.
+   Three platform details cost real debugging time, so they are worth
+   knowing: the root window is NOT capturable under Xwayland (screenshots
+   must come from the game's own drawable), keystrokes have to be sent
+   with xdotool (python-xlib's XTEST requests never reach the game), and
+   Wine publishes its clipboard to X only after it has noticed losing the
+   selection - and then only on roughly every other Ctrl+C, so each cell
+   parks a throwaway token on the clipboard and retries until the text
+   changes. An attempt that comes back empty is NOT an empty cell.
    The one thing that can fall outside X11 is your BROWSER: a
    native-Wayland browser is invisible to X. When that happens the
    script still builds the whole payload, puts it on the clipboard and
@@ -118,7 +122,9 @@ BORDER_HOVER_DELAY = 0.25  # s for a border tooltip to appear before OCR capture
 BORDER_OCR_ATTEMPTS = 2  # retry once when both filtered and unfiltered OCR are empty
 BORDER_PREVIEW_DELAY = 0.9  # s per point during the visual aim preview
 PASTE_DELAY = 0.09       # s after the single big paste
-CLIP_TIMEOUT = 0.35      # s to wait for Ctrl+C (only empty cells wait the full time)
+CLIP_SETTLE = 0.05       # s for the throwaway token to land before Ctrl+C
+CLIP_TIMEOUT = 0.30      # s to wait for Ctrl+C (only empty cells wait the full time)
+COPY_ATTEMPTS = 3        # Proton publishes the clipboard on ~every other try
 PAGE_FLIP_DELAY = 0.15   # s for the chart panel to redraw after clicking a page tab
 ALT_REVEAL_DELAY = 0.35  # s for held-Alt to reveal every border tooltip at once
 OCR_TIMEOUT = 90         # s before a stuck Tesseract scan is stopped
@@ -348,7 +354,6 @@ class Screen:
         self.atom = self.display.intern_atom
         self._grabs: dict[tuple[int, int], str] = {}
         self._clip_window = None
-        self._clip_token = ""
         # Several loops drain the X queue (the sweep, the clipboard read, the
         # main loop). Hotkeys land here instead of being handled wherever they
         # happened to be noticed, so an abort pressed during a clipboard wait
@@ -561,9 +566,6 @@ class Screen:
         is none of our business, so a caller waiting on something specific
         (a SelectionNotify, say) can still see it.
         """
-        if event.type == self.X.SelectionRequest:
-            self.serve_selection_request(event)
-            return None
         if event.type == self.X.KeyPress:
             action = self.hotkey_action(event.detail, event.state)
             if action:
@@ -593,12 +595,10 @@ class Screen:
             data = data.encode("latin-1")
         return Image.frombytes("RGB", (int(width), int(height)), data, "raw", "BGRX")
 
-    # ---- clipboard ownership ----
-    # Owning CLIPBOARD ourselves is the fast, exact version of the AHK's
-    # "clear the clipboard, then ClipWait": once PoE copies an item it takes
-    # ownership away from us, and that transfer is the signal a cell had a
-    # chart in it. Empty cells never take ownership, so they cost one timeout
-    # and no subprocess.
+    # ---- clipboard ----
+    # Reading is done natively off the X server: a ConvertSelection round trip
+    # is sub-millisecond, where shelling out to wl-paste for every poll of
+    # every cell would cost minutes over a full sweep.
     def _ensure_clip_window(self):
         if self._clip_window is None:
             self._clip_window = self.root.create_window(
@@ -607,44 +607,6 @@ class Screen:
                 event_mask=self.X.PropertyChangeMask,
             )
         return self._clip_window
-
-    def claim_clipboard(self, token: str = "voyage-import-sentinel") -> None:
-        window = self._ensure_clip_window()
-        self._clip_token = token
-        window.set_selection_owner(self.atom("CLIPBOARD"), self.X.CurrentTime)
-        self.display.sync()
-
-    def owns_clipboard(self) -> bool:
-        if self._clip_window is None:
-            return False
-        owner = self.display.get_selection_owner(self.atom("CLIPBOARD"))
-        return bool(owner) and owner.id == self._clip_window.id
-
-    def serve_selection_request(self, event) -> None:
-        """Answer whoever asks for our sentinel so no client hangs waiting."""
-        utf8 = self.atom("UTF8_STRING")
-        targets = self.atom("TARGETS")
-        prop = event.property or event.target
-        try:
-            if event.target in (utf8, self.Xatom.STRING, self.atom("TEXT")):
-                event.requestor.change_property(prop, utf8, 8, self._clip_token.encode("utf-8"))
-            elif event.target == targets:
-                event.requestor.change_property(
-                    prop, self.Xatom.ATOM, 32, [targets, utf8, self.Xatom.STRING]
-                )
-            else:
-                prop = 0
-        except Exception:  # noqa: BLE001
-            prop = 0
-        notify = self.protocol.event.SelectionNotify(
-            time=event.time, requestor=event.requestor, selection=event.selection,
-            target=event.target, property=prop,
-        )
-        try:
-            event.requestor.send_event(notify, event_mask=0)
-            self.display.sync()
-        except Exception:  # noqa: BLE001
-            pass
 
     def read_clipboard(self, timeout: float = 1.0) -> str:
         """Pull CLIPBOARD as UTF-8 straight off the X server (no subprocess)."""
@@ -1044,6 +1006,7 @@ class Importer:
         self.ui = ui
         self.running = False
         self.disturbed = 0
+        self._token_seq = 0
         self._ocr: Ocr | None = None
 
     # ---- helpers ----
@@ -1151,29 +1114,45 @@ class Importer:
         return "\n".join(blob_parts), stats
 
     def copy_cell(self, x: int, y: int) -> str | None:
-        """Hover a cell and Ctrl+C it; None means the slot was empty."""
-        for attempt in range(2):
-            self.screen.claim_clipboard()
+        """
+        Hover a cell and Ctrl+C it; None means the slot was empty.
+
+        Two Proton behaviours shape this. Wine only publishes its clipboard to
+        X after it has noticed losing the selection, so each attempt parks a
+        throwaway token there first and waits for the text to change - the AHK
+        build's `A_Clipboard := ""` for the same reason. And even then the
+        export lands on roughly every other attempt (measured against a live
+        client: a single cell copied on attempts 1, 3 and 5 and stayed silent
+        on 2, 4 and 6), so an attempt that comes back empty is not evidence of
+        an empty cell. Retrying is what turns that into a full sweep: 24 of 24
+        occupied cells, 23 of them on the second try.
+        """
+        for _ in range(COPY_ATTEMPTS):
             self.screen.warp(x, y)
             self.sleep(HOVER_DELAY)
             if not self.screen.pointer_settled(x, y):
                 # something else is driving the mouse - give it one more go
                 # before blaming the cell, and count it either way
                 self.disturbed += 1
-                if attempt == 0:
-                    self.sleep(0.15)
-                    continue
-                return None
+                self.sleep(0.15)
+                continue
+            token = f"voyage-import-{self._token_seq}"
+            self._token_seq += 1
+            if not set_clipboard(token):
+                raise MissingDependency(
+                    "No clipboard tool found - install wl-clipboard (Wayland) or xclip (X11)."
+                )
+            self.sleep(CLIP_SETTLE)
             self.screen.send_combo("ctrl+c")
             deadline = time.monotonic() + CLIP_TIMEOUT
             while time.monotonic() < deadline:
                 self.pump()
                 if not self.running:
                     raise Aborted()
-                if not self.screen.owns_clipboard():
-                    return self.screen.read_clipboard().strip(" \t\r\n")
-                time.sleep(0.01)
-            return None
+                current = self.screen.read_clipboard(0.5).strip(" \t\r\n")
+                if current and current != token:
+                    return current
+                time.sleep(0.02)
         return None
 
     # ---- phase 2 ----
