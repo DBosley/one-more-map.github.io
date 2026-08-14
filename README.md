@@ -14,4 +14,9 @@ Allflame*.
   with restarts otherwise; configurable reward weights and connector rule
 - Independent Divine, Meatfish and Magic Ethereal keeper protections for Alc & Go and
   Speedrun Strongboxes, so imported charts can be used when a protection is switched off
+- Bulk importer for Windows (`voyage-import.ahk`, AutoHotkey v2) and Linux
+  (`voyage-import.py`, Proton/Xwayland + Tesseract): copies every chart and
+  reads all 12 board-border tooltips with local OCR, then pastes the lot in
+  one go. Both share the same `voyage-import.ini`, so a dual-boot player
+  calibrates once.
 - Share layouts via URL, autosave to localStorage, JSON export/import
